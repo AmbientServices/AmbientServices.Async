@@ -143,6 +143,8 @@ namespace AmbientServices
         private Action? _actionToPerform;   // interlocked
         private long _invokeTicks;          // interlocked
         private int _stop;                  // interlocked
+        private readonly object _eventsLock = new();    // orders setting the events against disposing them: the thread disposes them itself, possibly before a late Stop (see Stop)
+        private bool _disposed;             // guarded by _eventsLock
 
         public static FifoWorker Start(FifoTaskScheduler scheduler, string id, ThreadPriority priority)
         {
@@ -178,9 +180,14 @@ namespace AmbientServices
 
         public void Dispose()
         {
-            // dispose of the events
-            _wakeThread.Dispose();
-            _allowDisposal.Dispose();
+            // dispose of the events, once, and never while Invoke or Stop is setting one
+            lock (_eventsLock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _wakeThread.Dispose();
+                _allowDisposal.Dispose();
+            }
 #if DEBUG
             // suppress finalization
             System.GC.SuppressFinalize(this);
@@ -191,6 +198,11 @@ namespace AmbientServices
         /// Gets whether or not this worker is currently executing a job.
         /// </summary>
         internal bool IsBusy => _actionToPerform != null;
+
+        /// <summary>
+        /// Gets whether or not this worker's thread has exited and disposed of its events.
+        /// </summary>
+        internal bool IsDisposed { get { lock (_eventsLock) return _disposed; } }
 
         /// <summary>
         /// Schedules the specified delegate on this worker's thread and returns <b>true</b>, or returns <b>false</b> if the worker is already busy servicing another job.
@@ -212,7 +224,12 @@ namespace AmbientServices
             // start the timer
             Interlocked.Exchange(ref _invokeTicks, FifoTaskScheduler.Ticks);
             // signal the thread to begin the work
-            _wakeThread.Set();
+            lock (_eventsLock)
+            {
+                // disposed already?  the thread has exited because the scheduler is stopping, so the work cannot run
+                if (_disposed) throw new InvalidOperationException("The worker has already been stopped!");
+                _wakeThread.Set();
+            }
             // we successfully issued the work request
         }
         /// <summary>
@@ -227,10 +244,17 @@ namespace AmbientServices
             // worker has retired!
             _scheduler.SchedulerWorkersRetired?.IncrementRaw();
             FifoTaskScheduler.Logger.Filter("StartStop", AmbientLogLevel.Debug)?.Log(new { Action = "RetireWorker", WorkerId = _id });
-            // wake thread so it can exit gracefully
-            _wakeThread.Set();
-            // tell the thread it can dispose and exit
-            _allowDisposal.Set();
+            // a thread that saw the scheduler stopping exits by itself and disposes its events after waiting at most a second for a stopper;
+            // the scheduler's Dispose can reach this worker later than that (its ready list can still hold it), so setting must not race the disposal
+            lock (_eventsLock)
+            {
+                // already exited and disposed?  then there is nothing left to wake
+                if (_disposed) return;
+                // wake thread so it can exit gracefully
+                _wakeThread.Set();
+                // tell the thread it can dispose and exit
+                _allowDisposal.Set();
+            }
         }
 
         internal static bool IsWorkerInternalMethod(MethodBase? method)

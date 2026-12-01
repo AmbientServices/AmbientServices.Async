@@ -554,6 +554,27 @@ namespace AmbientServices.Test
             FifoWorker worker = scheduler.CreateWorker();    // the worker disposes of itself
             worker.Invoke(null!);
         }
+        /// <summary>
+        /// A worker whose thread saw the scheduler stopping exits and disposes of its events by itself (after waiting at most a second for a stopper);
+        /// a Stop that arrives after that (the scheduler's Dispose retiring a worker its ready list still holds) must not touch the disposed events.
+        /// </summary>
+        [TestMethod]
+        public void WorkerStoppedAfterItDisposedItself()
+        {
+            using ManualResetEventSlim release = new(false);
+            FifoTaskScheduler scheduler = FifoTaskScheduler.Start(nameof(WorkerStoppedAfterItDisposedItself));
+            FifoWorker worker = scheduler.CreateWorker();    // the worker disposes of itself
+            worker.Invoke(() => release.Wait(TimeSpan.FromSeconds(30)));
+            // stop the scheduler while the worker is busy, so the worker sees it stopping when the work finishes and exits without being stopped
+            scheduler.Dispose();
+            release.Set();
+            Stopwatch waited = Stopwatch.StartNew();
+            while (!worker.IsDisposed && waited.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(10);
+            Assert.IsTrue(worker.IsDisposed);
+            // the late stop: this threw ObjectDisposedException from setting the disposed wake event
+            worker.Stop();
+            Assert.ThrowsExactly<InvalidOperationException>(() => worker.Invoke(() => { }));
+        }
         private AsyncLocal<int> ali = new();
         [TestMethod]
         public async Task AsyncLocalFlow()
