@@ -26,17 +26,17 @@ namespace AmbientServices.Test
         }
 
         /// <summary>
-        /// The scheduler's performance ticks are TimeSpan ticks on every platform, never Stopwatch ticks (10^7 a second on Windows, 10^9 on Linux and macOS).
+        /// The scheduler's performance timestamps are microseconds on every platform, never Stopwatch ticks (10^7 a second on Windows, 10^9 on Linux and macOS) or TimeSpan ticks (10^7 a second).
         /// </summary>
         [TestMethod]
-        public void TicksAreTimeSpanTicks()
+        public void TimestampsAreMicroseconds()
         {
-            Assert.AreEqual(10_000_000, FifoTaskScheduler.TicksPerSecond);
+            Assert.AreEqual(1_000_000, FifoTaskScheduler.MicrosecondsPerSecond);
             using (AmbientClock.Pause())
             {
-                long start = FifoTaskScheduler.Ticks;
+                long start = FifoTaskScheduler.Microseconds;
                 AmbientClock.SkipAhead(TimeSpan.FromMilliseconds(250));
-                Assert.AreEqual(2_500_000, FifoTaskScheduler.Ticks - start);
+                Assert.AreEqual(250_000, FifoTaskScheduler.Microseconds - start);
             }
         }
 
