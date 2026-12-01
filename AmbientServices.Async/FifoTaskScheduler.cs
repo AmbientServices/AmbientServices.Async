@@ -458,12 +458,12 @@ namespace AmbientServices
         public string Name => _schedulerName;
 
         /// <summary>
-        /// Gets the ticks used internally for performance tracking.
+        /// Gets the ticks used internally for performance tracking: <see cref="AmbientStopwatch.GetTimestamp"/>, in <see cref="TimeSpan"/> ticks (100 ns) on every platform.
         /// </summary>
         public static long Ticks => AmbientStopwatch.GetTimestamp();
 
         /// <summary>
-        /// Gets the number of ticks per second used internally for performance tracking.
+        /// Gets the number of ticks per second used internally for performance tracking: <see cref="TimeSpan.TicksPerSecond"/> (10,000,000) on every platform, as <see cref="AmbientStopwatch.Frequency"/> is.
         /// </summary>
         public static long TicksPerSecond => AmbientStopwatch.Frequency;
 
@@ -546,7 +546,7 @@ namespace AmbientServices
             _lastResetTime = _lastScaleDownTime = _lastScaleUpTime = AmbientClock.UtcNow.AddSeconds(-1).Ticks;
 
             SchedulerInvocations = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInvocations)}:{schedulerName}", $"{nameof(SchedulerInvocations)}:{schedulerName}", "The total number of scheduler invocations");
-            SchedulerInvocationTime = _statistics?.GetOrAddTimeBasedStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInvocationTime)}:{schedulerName}", $"{nameof(SchedulerInvocationTime)}:{schedulerName}", "The total number of ticks spent doing invocations");
+            SchedulerInvocationTime = _statistics?.GetOrAddTimeBasedStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInvocationTime)}:{schedulerName}", $"{nameof(SchedulerInvocationTime)}:{schedulerName}", "The total time, in seconds, spent doing invocations");
             SchedulerWorkersCreated = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerWorkersCreated)}:{schedulerName}", $"{nameof(SchedulerWorkersCreated)}:{schedulerName}", "The total number of scheduler workers created");
             SchedulerWorkersRetired = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerWorkersRetired)}:{schedulerName}", $"{nameof(SchedulerWorkersRetired)}:{schedulerName}", "The total number of scheduler workers retired");
             SchedulerInlineExecutions = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInlineExecutions)}:{schedulerName}", $"{nameof(SchedulerInlineExecutions)}:{schedulerName}", "The total number of scheduler inline executions");
