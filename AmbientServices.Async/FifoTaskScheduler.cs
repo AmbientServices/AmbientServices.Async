@@ -338,7 +338,7 @@ namespace AmbientServices
 
         private static readonly int LogicalCpuCount = GetProcessorCount();
         private static readonly int MaxWorkerThreads = LogicalCpuCount * MaxThreadsPerLogicalCpu;
-        private static readonly int HighThreadCountWarningEnvironmentTicks = (int)TimeSpan.FromHours(1).Ticks;
+        private static readonly int HighThreadCountWarningMilliseconds = (int)TimeSpan.FromHours(1).TotalMilliseconds;     // compared with Environment.TickCount differences, which are milliseconds
         private static readonly float MinAddThreadsCpuUsage = Math.Max(0.95f, 1.0f - (0.5f / LogicalCpuCount));
         private static readonly CpuMonitor CpuMonitor = new(1000);
         private static readonly ConcurrentHashSet<FifoTaskScheduler> Schedulers = new();
@@ -346,16 +346,16 @@ namespace AmbientServices
         private const float MaxCpuUsage = 0.97f;
 #if DEBUG
         private const int BufferThreadCount = 2;
-        private static readonly int RetireCheckAfterCreationTickCount = (int)TimeSpan.FromSeconds(60).Ticks;
-        private static readonly int RetireCheckFastestRetirementFrequencyTickCount = (int)TimeSpan.FromSeconds(3).Ticks;
+        private static readonly int RetireCheckAfterCreationMilliseconds = (int)TimeSpan.FromSeconds(60).TotalMilliseconds;                 // compared with Environment.TickCount differences, which are milliseconds
+        private static readonly int RetireCheckFastestRetirementFrequencyMilliseconds = (int)TimeSpan.FromSeconds(3).TotalMilliseconds;
         private const int MaxThreadsPerLogicalCpu = 5;
 
         private readonly bool _executeDisposalCheck;
 #else
         private const int BufferThreadsPerCpu = 2;
         private readonly static int BufferThreadCount = LogicalCpuCount * BufferThreadsPerCpu;
-        private static readonly int RetireCheckAfterCreationTickCount = (int)TimeSpan.FromMinutes(5).Ticks;
-        private static readonly int RetireCheckFastestRetirementFrequencyTickCount = (int)TimeSpan.FromSeconds(60).Ticks;
+        private static readonly int RetireCheckAfterCreationMilliseconds = (int)TimeSpan.FromMinutes(5).TotalMilliseconds;                 // compared with Environment.TickCount differences, which are milliseconds
+        private static readonly int RetireCheckFastestRetirementFrequencyMilliseconds = (int)TimeSpan.FromSeconds(60).TotalMilliseconds;
         private const int MaxThreadsPerLogicalCpu = 50;
 #endif
 
@@ -725,7 +725,7 @@ namespace AmbientServices
                                 // have we NOT already logged that we are using an insane number of threads in the past 60 minutes?
                                 int now = Environment.TickCount;
                                 int lastWarning = _highThreadsWarningTickCount;
-                                if ((_testMode && lastWarning == 0) || TimeElapsed(lastWarning, now) > HighThreadCountWarningEnvironmentTicks)
+                                if ((_testMode && lastWarning == 0) || TimeElapsed(lastWarning, now) > HighThreadCountWarningMilliseconds)
                                 {
                                     // race to log a warning--did we win the race?
                                     if (Interlocked.CompareExchange(ref _highThreadsWarningTickCount, now, lastWarning) == lastWarning)
@@ -759,9 +759,9 @@ namespace AmbientServices
                         {
                             // haven't had an inline execution or new worker creation or removed any workers for a while?
                             if (_testMode || (
-                                    ticksSinceCreation > RetireCheckAfterCreationTickCount &&
-                                    ticksSinceInlineExecution > RetireCheckAfterCreationTickCount &&
-                                    ticksSinceRetirement > RetireCheckFastestRetirementFrequencyTickCount
+                                    ticksSinceCreation > RetireCheckAfterCreationMilliseconds &&
+                                    ticksSinceInlineExecution > RetireCheckAfterCreationMilliseconds &&
+                                    ticksSinceRetirement > RetireCheckFastestRetirementFrequencyMilliseconds
                                 ))
                             {
                                 // was the highest concurrency since the last time we checked such that we didn't need many of the threads?
