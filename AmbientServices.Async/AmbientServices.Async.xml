@@ -435,12 +435,12 @@
         </member>
         <member name="P:AmbientServices.FifoTaskScheduler.Ticks">
             <summary>
-            Gets the ticks used internally for performance tracking.
+            Gets the ticks used internally for performance tracking: <see cref="M:AmbientServices.AmbientStopwatch.GetTimestamp"/>, in <see cref="T:System.TimeSpan"/> ticks (100 ns) on every platform.
             </summary>
         </member>
         <member name="P:AmbientServices.FifoTaskScheduler.TicksPerSecond">
             <summary>
-            Gets the number of ticks per second used internally for performance tracking.
+            Gets the number of ticks per second used internally for performance tracking: <see cref="F:System.TimeSpan.TicksPerSecond"/> (10,000,000) on every platform, as <see cref="P:AmbientServices.AmbientStopwatch.Frequency"/> is.
             </summary>
         </member>
         <member name="M:AmbientServices.FifoTaskScheduler.Start(System.String,System.Int32,System.Int32,System.Threading.ThreadPriority,System.Boolean,AmbientServices.IAmbientStatistics)">
