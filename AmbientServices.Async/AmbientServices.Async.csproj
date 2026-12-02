@@ -27,7 +27,7 @@
 
 	<PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
 		<CodeAnalysisRuleSet>AmbientServices.Async.ruleset</CodeAnalysisRuleSet>
-		<DocumentationFile>AmbientServices.Async.xml</DocumentationFile>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 	</PropertyGroup>
 
 	<ItemGroup>
