@@ -25,6 +25,21 @@ namespace AmbientServices.Test
             Interlocked.Increment(ref TasksInlined);
         }
 
+        /// <summary>
+        /// The scheduler's performance timestamps are microseconds on every platform, never Stopwatch ticks (10^7 a second on Windows, 10^9 on Linux and macOS) or TimeSpan ticks (10^7 a second).
+        /// </summary>
+        [TestMethod]
+        public void TimestampsAreMicroseconds()
+        {
+            Assert.AreEqual(1_000_000, FifoTaskScheduler.MicrosecondsPerSecond);
+            using (AmbientClock.Pause())
+            {
+                long start = FifoTaskScheduler.Microseconds;
+                AmbientClock.SkipAhead(TimeSpan.FromMilliseconds(250));
+                Assert.AreEqual(250_000, FifoTaskScheduler.Microseconds - start);
+            }
+        }
+
         [TestMethod]
         public void UnhandledException()
         {
@@ -538,6 +553,27 @@ namespace AmbientServices.Test
             using FifoTaskScheduler scheduler = FifoTaskScheduler.Start(nameof(WorkerNullWork));
             FifoWorker worker = scheduler.CreateWorker();    // the worker disposes of itself
             worker.Invoke(null!);
+        }
+        /// <summary>
+        /// A worker whose thread saw the scheduler stopping exits and disposes of its events by itself (after waiting at most a second for a stopper);
+        /// a Stop that arrives after that (the scheduler's Dispose retiring a worker its ready list still holds) must not touch the disposed events.
+        /// </summary>
+        [TestMethod]
+        public void WorkerStoppedAfterItDisposedItself()
+        {
+            using ManualResetEventSlim release = new(false);
+            FifoTaskScheduler scheduler = FifoTaskScheduler.Start(nameof(WorkerStoppedAfterItDisposedItself));
+            FifoWorker worker = scheduler.CreateWorker();    // the worker disposes of itself
+            worker.Invoke(() => release.Wait(TimeSpan.FromSeconds(30)));
+            // stop the scheduler while the worker is busy, so the worker sees it stopping when the work finishes and exits without being stopped
+            scheduler.Dispose();
+            release.Set();
+            Stopwatch waited = Stopwatch.StartNew();
+            while (!worker.IsDisposed && waited.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(10);
+            Assert.IsTrue(worker.IsDisposed);
+            // the late stop: this threw ObjectDisposedException from setting the disposed wake event
+            worker.Stop();
+            Assert.ThrowsExactly<InvalidOperationException>(() => worker.Invoke(() => { }));
         }
         private AsyncLocal<int> ali = new();
         [TestMethod]

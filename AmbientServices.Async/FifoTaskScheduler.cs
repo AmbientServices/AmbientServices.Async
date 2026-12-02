@@ -141,8 +141,10 @@ namespace AmbientServices
         private readonly ManualResetEvent _wakeThread = new(false);
         private readonly ManualResetEvent _allowDisposal = new(false);
         private Action? _actionToPerform;   // interlocked
-        private long _invokeTicks;          // interlocked
+        private long _invokeMicroseconds;          // interlocked
         private int _stop;                  // interlocked
+        private readonly object _eventsLock = new();    // orders setting the events against disposing them: the thread disposes them itself, possibly before a late Stop (see Stop)
+        private bool _disposed;             // guarded by _eventsLock
 
         public static FifoWorker Start(FifoTaskScheduler scheduler, string id, ThreadPriority priority)
         {
@@ -178,9 +180,14 @@ namespace AmbientServices
 
         public void Dispose()
         {
-            // dispose of the events
-            _wakeThread.Dispose();
-            _allowDisposal.Dispose();
+            // dispose of the events, once, and never while Invoke or Stop is setting one
+            lock (_eventsLock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _wakeThread.Dispose();
+                _allowDisposal.Dispose();
+            }
 #if DEBUG
             // suppress finalization
             System.GC.SuppressFinalize(this);
@@ -191,6 +198,11 @@ namespace AmbientServices
         /// Gets whether or not this worker is currently executing a job.
         /// </summary>
         internal bool IsBusy => _actionToPerform != null;
+
+        /// <summary>
+        /// Gets whether or not this worker's thread has exited and disposed of its events.
+        /// </summary>
+        internal bool IsDisposed { get { lock (_eventsLock) return _disposed; } }
 
         /// <summary>
         /// Schedules the specified delegate on this worker's thread and returns <b>true</b>, or returns <b>false</b> if the worker is already busy servicing another job.
@@ -210,9 +222,14 @@ namespace AmbientServices
                 throw new InvalidOperationException("Worker thread already in use!");
             }
             // start the timer
-            Interlocked.Exchange(ref _invokeTicks, FifoTaskScheduler.Ticks);
+            Interlocked.Exchange(ref _invokeMicroseconds, FifoTaskScheduler.Microseconds);
             // signal the thread to begin the work
-            _wakeThread.Set();
+            lock (_eventsLock)
+            {
+                // disposed already?  the thread has exited because the scheduler is stopping, so the work cannot run
+                if (_disposed) throw new InvalidOperationException("The worker has already been stopped!");
+                _wakeThread.Set();
+            }
             // we successfully issued the work request
         }
         /// <summary>
@@ -221,16 +238,23 @@ namespace AmbientServices
         internal void Stop()
         {
             // record when we invoked the stop command
-            Interlocked.Exchange(ref _invokeTicks, FifoTaskScheduler.Ticks);
+            Interlocked.Exchange(ref _invokeMicroseconds, FifoTaskScheduler.Microseconds);
             // mark for stopping
             Interlocked.Exchange(ref _stop, 1);
             // worker has retired!
             _scheduler.SchedulerWorkersRetired?.IncrementRaw();
             FifoTaskScheduler.Logger.Filter("StartStop", AmbientLogLevel.Debug)?.Log(new { Action = "RetireWorker", WorkerId = _id });
-            // wake thread so it can exit gracefully
-            _wakeThread.Set();
-            // tell the thread it can dispose and exit
-            _allowDisposal.Set();
+            // a thread that saw the scheduler stopping exits by itself and disposes its events after waiting at most a second for a stopper;
+            // the scheduler's Dispose can reach this worker later than that (its ready list can still hold it), so setting must not race the disposal
+            lock (_eventsLock)
+            {
+                // already exited and disposed?  then there is nothing left to wake
+                if (_disposed) return;
+                // wake thread so it can exit gracefully
+                _wakeThread.Set();
+                // tell the thread it can dispose and exit
+                _allowDisposal.Set();
+            }
         }
 
         internal static bool IsWorkerInternalMethod(MethodBase? method)
@@ -244,18 +268,18 @@ namespace AmbientServices
         {
             try
             {
-                long maxInvokeTicks = 0;
+                long maxInvokeMicroseconds = 0;
                 _scheduler.SchedulerWorkers?.IncrementRaw();
                 try
                 {
                     FifoTaskScheduler.Logger.Filter("ThreadStartStop", AmbientLogLevel.Debug)?.Log(new { Action = "StartWorker", WorkerId = _id });
-                    long startTicks = FifoTaskScheduler.Ticks;
-                    long completionTicks = startTicks;
+                    long startMicroseconds = FifoTaskScheduler.Microseconds;
+                    long completionMicroseconds = startMicroseconds;
                     // loop until we're told to stop
                     while (_stop == 0 && !_scheduler.Stopping)
                     {
-                        startTicks = FifoTaskScheduler.Ticks;
-                        completionTicks = startTicks;
+                        startMicroseconds = FifoTaskScheduler.Microseconds;
+                        completionMicroseconds = startMicroseconds;
                         // wait for the wake thread event to be signalled so we can start some work
                         FifoTaskScheduler.WaitForWork(_wakeThread);
                         // stop now?
@@ -264,12 +288,12 @@ namespace AmbientServices
                             break;
                         }
                         // record the start time
-                        startTicks = FifoTaskScheduler.Ticks;
+                        startMicroseconds = FifoTaskScheduler.Microseconds;
                         // NO work to execute? (just in case--I don't think this can ever really happen)
                         if (_actionToPerform == null)
                         {
                             // nothing to do, so we're done
-                            completionTicks = FifoTaskScheduler.Ticks;
+                            completionMicroseconds = FifoTaskScheduler.Microseconds;
                         }
                         else
                         {
@@ -283,7 +307,7 @@ namespace AmbientServices
                             {
                                 _scheduler.SchedulerBusyWorkers?.DecrementRaw();
                                 // mark the time
-                                completionTicks = FifoTaskScheduler.Ticks;
+                                completionMicroseconds = FifoTaskScheduler.Microseconds;
                             }
                         }
                         // finish work in success case--we're done with the work, so get rid of it so we're ready for the next one
@@ -295,22 +319,22 @@ namespace AmbientServices
                             _scheduler.OnWorkerReady(this);
                         }
                         // record statistics
-                        long invokeTime = _invokeTicks;
+                        long invokeTime = _invokeMicroseconds;
                         // ignore how long it took if we never got invoked
                         if (invokeTime > 0)
                         {
-                            long invokeTicks = startTicks - invokeTime;
-                            long executionTicks = completionTicks - startTicks;
-                            if (invokeTicks > maxInvokeTicks)
+                            long invokeMicroseconds = startMicroseconds - invokeTime;
+                            long executionMicroseconds = completionMicroseconds - startMicroseconds;
+                            if (invokeMicroseconds > maxInvokeMicroseconds)
                             {
-                                maxInvokeTicks = invokeTicks;
-                                InterlockedUtilities.TryOptimisticMax(ref _SlowestInvocation, invokeTicks);
-                                _scheduler.SchedulerSlowestInvocationMilliseconds?.SetValue(_SlowestInvocation * 1000 / FifoTaskScheduler.TicksPerSecond);
+                                maxInvokeMicroseconds = invokeMicroseconds;
+                                InterlockedUtilities.TryOptimisticMax(ref _SlowestInvocation, invokeMicroseconds);
+                                _scheduler.SchedulerSlowestInvocationMilliseconds?.SetValue(_SlowestInvocation * 1000 / FifoTaskScheduler.MicrosecondsPerSecond);
                             }
-                            _scheduler.SchedulerInvocationTime?.AddRaw(invokeTicks);
+                            _scheduler.SchedulerInvocationTime?.AddRaw(invokeMicroseconds);
                         }
                     }
-                    FifoTaskScheduler.Logger.Filter("ThreadStartStop", AmbientLogLevel.Debug)?.Log(new { Action = "ExitWorker", WorkerId = _id, MaxInvocatoinWaitMs = maxInvokeTicks * 1000.0f / FifoTaskScheduler.TicksPerSecond, });
+                    FifoTaskScheduler.Logger.Filter("ThreadStartStop", AmbientLogLevel.Debug)?.Log(new { Action = "ExitWorker", WorkerId = _id, MaxInvocatoinWaitMs = maxInvokeMicroseconds * 1000.0f / FifoTaskScheduler.MicrosecondsPerSecond, });
                 }
                 finally
                 {
@@ -338,7 +362,7 @@ namespace AmbientServices
 
         private static readonly int LogicalCpuCount = GetProcessorCount();
         private static readonly int MaxWorkerThreads = LogicalCpuCount * MaxThreadsPerLogicalCpu;
-        private static readonly int HighThreadCountWarningEnvironmentTicks = (int)TimeSpan.FromHours(1).Ticks;
+        private static readonly int HighThreadCountWarningMilliseconds = (int)TimeSpan.FromHours(1).TotalMilliseconds;     // compared with Environment.TickCount differences, which are milliseconds
         private static readonly float MinAddThreadsCpuUsage = Math.Max(0.95f, 1.0f - (0.5f / LogicalCpuCount));
         private static readonly CpuMonitor CpuMonitor = new(1000);
         private static readonly ConcurrentHashSet<FifoTaskScheduler> Schedulers = new();
@@ -346,16 +370,16 @@ namespace AmbientServices
         private const float MaxCpuUsage = 0.97f;
 #if DEBUG
         private const int BufferThreadCount = 2;
-        private static readonly int RetireCheckAfterCreationTickCount = (int)TimeSpan.FromSeconds(60).Ticks;
-        private static readonly int RetireCheckFastestRetirementFrequencyTickCount = (int)TimeSpan.FromSeconds(3).Ticks;
+        private static readonly int RetireCheckAfterCreationMilliseconds = (int)TimeSpan.FromSeconds(60).TotalMilliseconds;                 // compared with Environment.TickCount differences, which are milliseconds
+        private static readonly int RetireCheckFastestRetirementFrequencyMilliseconds = (int)TimeSpan.FromSeconds(3).TotalMilliseconds;
         private const int MaxThreadsPerLogicalCpu = 5;
 
         private readonly bool _executeDisposalCheck;
 #else
         private const int BufferThreadsPerCpu = 2;
         private readonly static int BufferThreadCount = LogicalCpuCount * BufferThreadsPerCpu;
-        private static readonly int RetireCheckAfterCreationTickCount = (int)TimeSpan.FromMinutes(5).Ticks;
-        private static readonly int RetireCheckFastestRetirementFrequencyTickCount = (int)TimeSpan.FromSeconds(60).Ticks;
+        private static readonly int RetireCheckAfterCreationMilliseconds = (int)TimeSpan.FromMinutes(5).TotalMilliseconds;                 // compared with Environment.TickCount differences, which are milliseconds
+        private static readonly int RetireCheckFastestRetirementFrequencyMilliseconds = (int)TimeSpan.FromSeconds(60).TotalMilliseconds;
         private const int MaxThreadsPerLogicalCpu = 50;
 #endif
 
@@ -458,14 +482,14 @@ namespace AmbientServices
         public string Name => _schedulerName;
 
         /// <summary>
-        /// Gets the ticks used internally for performance tracking.
+        /// Gets the timestamp used internally for performance tracking: <see cref="AmbientStopwatch.GetTimestamp"/>, in microseconds on every platform.
         /// </summary>
-        public static long Ticks => AmbientStopwatch.GetTimestamp();
+        public static long Microseconds => AmbientStopwatch.GetTimestamp();
 
         /// <summary>
-        /// Gets the number of ticks per second used internally for performance tracking.
+        /// Gets the number of microseconds per second used internally for performance tracking: 1,000,000 on every platform, as <see cref="AmbientStopwatch.Frequency"/> is.
         /// </summary>
-        public static long TicksPerSecond => AmbientStopwatch.Frequency;
+        public static long MicrosecondsPerSecond => AmbientStopwatch.Frequency;
 
         [ExcludeFromCodeCoverage]   // I've seen this throw an exception, but I have no idea how that's possible, let alone how to force it on demand
         private static int GetProcessorCount()
@@ -546,7 +570,7 @@ namespace AmbientServices
             _lastResetTime = _lastScaleDownTime = _lastScaleUpTime = AmbientClock.UtcNow.AddSeconds(-1).Ticks;
 
             SchedulerInvocations = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInvocations)}:{schedulerName}", $"{nameof(SchedulerInvocations)}:{schedulerName}", "The total number of scheduler invocations");
-            SchedulerInvocationTime = _statistics?.GetOrAddTimeBasedStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInvocationTime)}:{schedulerName}", $"{nameof(SchedulerInvocationTime)}:{schedulerName}", "The total number of ticks spent doing invocations");
+            SchedulerInvocationTime = _statistics?.GetOrAddTimeBasedStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInvocationTime)}:{schedulerName}", $"{nameof(SchedulerInvocationTime)}:{schedulerName}", "The total time, in seconds, spent doing invocations");
             SchedulerWorkersCreated = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerWorkersCreated)}:{schedulerName}", $"{nameof(SchedulerWorkersCreated)}:{schedulerName}", "The total number of scheduler workers created");
             SchedulerWorkersRetired = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerWorkersRetired)}:{schedulerName}", $"{nameof(SchedulerWorkersRetired)}:{schedulerName}", "The total number of scheduler workers retired");
             SchedulerInlineExecutions = _statistics?.GetOrAddStatistic(AmbientStatisticType.Cumulative, $"{nameof(SchedulerInlineExecutions)}:{schedulerName}", $"{nameof(SchedulerInlineExecutions)}:{schedulerName}", "The total number of scheduler inline executions");
@@ -725,7 +749,7 @@ namespace AmbientServices
                                 // have we NOT already logged that we are using an insane number of threads in the past 60 minutes?
                                 int now = Environment.TickCount;
                                 int lastWarning = _highThreadsWarningTickCount;
-                                if ((_testMode && lastWarning == 0) || TimeElapsed(lastWarning, now) > HighThreadCountWarningEnvironmentTicks)
+                                if ((_testMode && lastWarning == 0) || TimeElapsed(lastWarning, now) > HighThreadCountWarningMilliseconds)
                                 {
                                     // race to log a warning--did we win the race?
                                     if (Interlocked.CompareExchange(ref _highThreadsWarningTickCount, now, lastWarning) == lastWarning)
@@ -759,9 +783,9 @@ namespace AmbientServices
                         {
                             // haven't had an inline execution or new worker creation or removed any workers for a while?
                             if (_testMode || (
-                                    ticksSinceCreation > RetireCheckAfterCreationTickCount &&
-                                    ticksSinceInlineExecution > RetireCheckAfterCreationTickCount &&
-                                    ticksSinceRetirement > RetireCheckFastestRetirementFrequencyTickCount
+                                    ticksSinceCreation > RetireCheckAfterCreationMilliseconds &&
+                                    ticksSinceInlineExecution > RetireCheckAfterCreationMilliseconds &&
+                                    ticksSinceRetirement > RetireCheckFastestRetirementFrequencyMilliseconds
                                 ))
                             {
                                 // was the highest concurrency since the last time we checked such that we didn't need many of the threads?

@@ -362,6 +362,11 @@
             Gets whether or not this worker is currently executing a job.
             </summary>
         </member>
+        <member name="P:AmbientServices.FifoWorker.IsDisposed">
+            <summary>
+            Gets whether or not this worker's thread has exited and disposed of its events.
+            </summary>
+        </member>
         <member name="M:AmbientServices.FifoWorker.Invoke(System.Action)">
             <summary>
             Schedules the specified delegate on this worker's thread and returns <b>true</b>, or returns <b>false</b> if the worker is already busy servicing another job.
@@ -433,14 +438,14 @@
             Gets the name of the scheduler.
             </summary>
         </member>
-        <member name="P:AmbientServices.FifoTaskScheduler.Ticks">
+        <member name="P:AmbientServices.FifoTaskScheduler.Microseconds">
             <summary>
-            Gets the ticks used internally for performance tracking.
+            Gets the timestamp used internally for performance tracking: <see cref="M:AmbientServices.AmbientStopwatch.GetTimestamp"/>, in microseconds on every platform.
             </summary>
         </member>
-        <member name="P:AmbientServices.FifoTaskScheduler.TicksPerSecond">
+        <member name="P:AmbientServices.FifoTaskScheduler.MicrosecondsPerSecond">
             <summary>
-            Gets the number of ticks per second used internally for performance tracking.
+            Gets the number of microseconds per second used internally for performance tracking: 1,000,000 on every platform, as <see cref="P:AmbientServices.AmbientStopwatch.Frequency"/> is.
             </summary>
         </member>
         <member name="M:AmbientServices.FifoTaskScheduler.Start(System.String,System.Int32,System.Int32,System.Threading.ThreadPriority,System.Boolean,AmbientServices.IAmbientStatistics)">
